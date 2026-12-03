@@ -46,12 +46,20 @@ def show_metrics(results):
    slot.markdown(f'<div style="border:1px solid {color}40;background:{bg};color:{color};border-radius:12px;padding:16px;"><div style="font-size:14px;font-weight:600;">{label}</div><div style="font-size:32px;font-weight:600;line-height:1.6;">{value}</div></div>',unsafe_allow_html=True)
 show_metrics(st.session_state.get('batch_results',[]))
 run,dash,orders=st.tabs(['Process invoices','Run history & analytics','Purchase orders'])
+def clear_uploads():
+ st.session_state['upload_generation'] = st.session_state.get('upload_generation', 0) + 1
+ st.session_state['demo_choices'] = []
+
 with run:
- st.subheader('Upload invoices')
+ heading, clear = st.columns([8, 1], vertical_alignment='center')
+ with heading:
+  st.subheader('Upload invoices')
+ with clear:
+  st.button('✕', key='clear_uploads', help='Remove all uploaded files and selected demo invoices', on_click=clear_uploads, use_container_width=True)
  st.caption('One PDF, multiple PDFs, or a ZIP of an invoice folder. Up to 30 invoices, 10 MB each, 50 MB combined. Documents are processed in filename order.')
- uploads=st.file_uploader('Upload PDF or ZIP files',type=['pdf','zip'],accept_multiple_files=True)
+ uploads=st.file_uploader('Upload PDF or ZIP files',type=['pdf','zip'],accept_multiple_files=True,key=f"invoice_upload_{st.session_state.get('upload_generation',0)}")
  samples=Path(__file__).parent/'samples'
- choices=st.multiselect('Or select demo invoices',sorted([p.name for p in samples.glob('*.pdf')],key=natural_key),disabled=bool(uploads))
+ choices=st.multiselect('Or select demo invoices',sorted([p.name for p in samples.glob('*.pdf')],key=natural_key),disabled=bool(uploads),key='demo_choices')
  files=[]
  try:
   if uploads: files=collect_uploads([(u.name,u.getvalue()) for u in uploads])
