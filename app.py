@@ -11,12 +11,6 @@ st.set_page_config(page_title='Invoice IQ',page_icon='📄',layout='wide')
 st.markdown('''<style>[data-testid="stMetric"] {border:1px solid #64748b55;border-radius:12px;padding:16px;} .stButton button {border-radius:8px;} </style>''',unsafe_allow_html=True)
 st.title('Invoice IQ')
 st.caption('Intelligent invoice verification, simplified.')
-with st.sidebar:
- st.header('Workspace')
- st.caption('Procurement workspace · INR')
- st.caption('Powered by Gemini AI')
- st.caption('PDF is sent to Google Gemini.')
- st.divider(); st.caption('Policy: exact vendor and currency match; no overbilling tolerance; partial invoices allowed; AI-only fields require manual confirmation.')
 metrics=st.container()
 with metrics:
  st.caption('Current run')
@@ -56,8 +50,9 @@ with run:
   st.subheader('Upload invoices')
  with clear:
   st.button('✕', key='clear_uploads', help='Remove all uploaded files and selected demo invoices', on_click=clear_uploads, use_container_width=True)
- st.caption('One PDF, multiple PDFs, or a ZIP of an invoice folder. Up to 30 invoices, 10 MB each, 50 MB combined. Documents are processed in filename order.')
- uploads=st.file_uploader('Upload PDF or ZIP files',type=['pdf','zip'],accept_multiple_files=True,key=f"invoice_upload_{st.session_state.get('upload_generation',0)}")
+ st.caption('Drag and drop files into the box below, or click Browse files. One PDF, multiple PDFs, or a ZIP of an invoice folder. Up to 30 invoices, 10 MB each, 50 MB combined. Documents are processed in filename order.')
+ st.caption('Uploaded PDFs are sent to Google Gemini for extraction.')
+ uploads=st.file_uploader('Drag and drop PDF or ZIP files',type=['pdf','zip'],accept_multiple_files=True,key=f"invoice_upload_{st.session_state.get('upload_generation',0)}")
  samples=Path(__file__).parent/'samples'
  choices=st.multiselect('Or select demo invoices',sorted([p.name for p in samples.glob('*.pdf')],key=natural_key),disabled=bool(uploads),key='demo_choices')
  files=[]
