@@ -1,4 +1,4 @@
-# InvoiceIQ — beginner starter
+# InvoiceIQ
 
 A working Python decision engine with a Streamlit interface. Synthetic records only. No payments are initiated.
 
