@@ -1,21 +1,21 @@
 import streamlit as st
+import altair as alt
 from engine import process, history, POS
 from pathlib import Path
 from decimal import Decimal
 import os, csv, io, zipfile
 from batch import read_zip, validate_files, run_batch
-st.set_page_config(page_title='InvoiceIQ | AP Operations',page_icon='📄',layout='wide')
+st.set_page_config(page_title='Invoice IQ',page_icon='📄',layout='wide')
 st.markdown('''<style>[data-testid="stMetric"] {border:1px solid #64748b55;border-radius:12px;padding:16px;} .stButton button {border-radius:8px;} </style>''',unsafe_allow_html=True)
-st.title('InvoiceIQ | AP Operations')
-st.caption('INVOICE INTELLIGENCE  /  Review recommendations, not payment authorization')
+st.title('Invoice IQ')
+st.caption('Intelligent invoice verification, simplified.')
 with st.sidebar:
  st.header('Workspace')
  st.caption('Synthetic procurement dataset · INR')
- mode=st.radio('Extraction method',['Gemini AI','Local PDF text'])
- if mode=='Gemini AI':
-  if os.getenv('GEMINI_API_KEY'): st.success('API key configured (connection not verified)')
-  else: st.warning('Gemini API key not configured in this terminal.')
-  st.caption('PDF is sent to Google Gemini. Use synthetic invoices only.')
+ st.caption('Powered by Gemini AI')
+ if os.getenv('GEMINI_API_KEY'): st.success('API key configured (connection not verified)')
+ else: st.warning('Gemini API key not configured.')
+ st.caption('PDF is sent to Google Gemini. Use synthetic invoices only.')
  st.divider(); st.caption('Policy: exact vendor and currency match; no overbilling tolerance; partial invoices allowed; AI-only fields require manual confirmation.')
 metrics=st.container()
 run,batch_tab,dash,orders=st.tabs(['Process invoice','Batch processing','Run history & analytics','Purchase orders'])
@@ -33,7 +33,7 @@ with run:
    def show(msg):
     stages.append(msg); progress.write(msg)
    try:
-    result=process(f.getvalue() if f else (samples/choice).read_bytes(),show,mode='ai' if mode=='Gemini AI' else 'local')
+    result=process(f.getvalue() if f else (samples/choice).read_bytes(),show,mode='ai')
     progress.update(label='Run complete: '+result['decision'],state='complete'); st.session_state['result']=result; st.session_state['stages']=stages
    except Exception:
     progress.update(label='Processing failed',state='error'); st.error('Processing failed. Check local setup and retry.'); st.session_state.pop('result',None)
@@ -70,7 +70,7 @@ with batch_tab:
   def stage(msg): status.write(msg)
   def done(i,row):
    status.write(row['Decision']+' — '+row['Reason']); bar.progress(i/len(files),text=f'{i}/{len(files)} processed')
-  st.session_state['batch_results']=run_batch(files,'ai' if mode=='Gemini AI' else 'local',start,stage,done)
+  st.session_state['batch_results']=run_batch(files,'ai',start,stage,done)
   status.update(label='Batch complete',state='complete',expanded=False)
  results=st.session_state.get('batch_results',[])
  if results:
@@ -91,7 +91,16 @@ with metrics:
  st.divider()
 with dash:
  st.subheader('Processing outcomes')
- st.bar_chart({'Decision':list(counts),'Runs':list(counts.values())},x='Decision',y='Runs')
+ if sum(counts.values()):
+  chart_data=[{'Decision':k,'Runs':v,'Share':v/sum(counts.values())} for k,v in counts.items()]
+  pie=alt.Chart(alt.Data(values=chart_data)).mark_arc(stroke='white',strokeWidth=1).encode(
+   theta=alt.Theta('Runs:Q',stack=True),
+   color=alt.Color('Decision:N',scale=alt.Scale(domain=['Approved','Needs review','Rejected'],range=['#16A34A','#F59E0B','#DC2626']),legend=alt.Legend(title='Decision',orient='bottom')),
+   tooltip=[alt.Tooltip('Decision:N'),alt.Tooltip('Runs:Q'),alt.Tooltip('Share:Q',format='.1%')]
+  ).properties(height=300)
+  st.altair_chart(pie,use_container_width=True)
+ else:
+  st.info('No invoice runs yet. Process an invoice to see the outcome breakdown.')
  status=st.selectbox('Filter by decision',['All',*counts]); visible=[r for r in rows if status=='All' or r['decision']==status]
  st.dataframe([{k:v for k,v in r.items() if k!='fields'} for r in visible],hide_index=True,use_container_width=True)
  if visible:
