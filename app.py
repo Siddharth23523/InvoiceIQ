@@ -1,7 +1,7 @@
 import streamlit as st
 import altair as alt
 import pandas as pd
-from engine import process, history, POS
+from engine import process, history, POS, reset_demo
 from pathlib import Path
 from decimal import Decimal
 import os, csv, io, zipfile
@@ -116,7 +116,7 @@ with dash:
  else:
   st.info('No invoices processed in this session yet.')
  st.subheader('Historical audit records')
- st.caption('Past runs are retained for audit, duplicate detection and purchase order balances; they are not included in the current run statistics.')
+ st.caption('Past runs are retained for audit. Only current demo-cycle approvals affect duplicate detection and PO balances; archived records are excluded.')
  status=st.selectbox('Filter by decision',['All',*counts]); visible=[r for r in rows if status=='All' or r['decision']==status]
  st.dataframe(styled_records([{k:v for k,v in r.items() if k!='fields'} for r in visible],'decision'),hide_index=True,use_container_width=True)
  if visible:
@@ -126,10 +126,20 @@ with dash:
 with orders:
  st.subheader('Purchase order utilization')
  st.caption('Sorted by utilization: least used first, fully exhausted last.')
+ with st.expander('Reset demo balances'):
+  st.warning('Demo only: resets ALL purchase orders to 0% utilization and starts fresh duplicate checks for everyone using this shared app. Previous audit records are retained as archived. Do not use with real financial records or while another batch is processing.')
+  confirmed=st.checkbox('I confirm that I want to reset all demo purchase orders and duplicate checks.',key='confirm_demo_reset')
+  if st.button('Reset all PO balances',type='primary',disabled=not confirmed):
+   reset_demo()
+   st.session_state['batch_results']=[]
+   st.session_state['traces']={}
+   st.session_state['demo_reset_notice']=True
+   st.rerun()
+ if st.session_state.pop('demo_reset_notice',False): st.success('All demo PO balances restored. Previous audit records are archived.')
  query=st.text_input('Search purchase orders',placeholder='Enter PO number or supplier name',key='po_search').strip().casefold()
  po_rows=[]
  for po in POS.values():
-  used=sum((Decimal(r['amount']) for r in rows if r['decision']=='Approved' and r['po']==po['po']),Decimal(0))
+  used=sum((Decimal(r['amount']) for r in rows if r['decision']=='Approved' and r['demo_cycle']=='Current' and r['po']==po['po']),Decimal(0))
   total=Decimal(po['amount']); remaining=total-used
   utilization=used/total if total>0 else Decimal(1)
   po_rows.append((utilization,po,used,total,remaining))
