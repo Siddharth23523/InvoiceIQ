@@ -7,20 +7,10 @@ DB=Path(os.environ.get('INVOICEIQ_DB',str(Path(__file__).parent/'runs.db')))
 POS={p['po']:p for p in [dict(po='PO-1001',vendor='Aster Supplies',currency='INR',amount=50000),dict(po='PO-1002',vendor='Aster Supplies',currency='INR',amount=100000),dict(po='PO-1003',vendor='Nova Services',currency='INR',amount=50000)]}
 POS.update({p["po"]:p for p in [{'po': 'PO-2101', 'vendor': 'Aster Supplies', 'currency': 'INR', 'amount': 50000}, {'po': 'PO-2103', 'vendor': 'Cobalt Interiors', 'currency': 'INR', 'amount': 100000}, {'po': 'PO-2105', 'vendor': 'Meridian Tools', 'currency': 'INR', 'amount': 50000}, {'po': 'PO-2106', 'vendor': 'Crescent Transport', 'currency': 'INR', 'amount': 18000}, {'po': 'PO-2107', 'vendor': 'Lumen Electrical', 'currency': 'INR', 'amount': 32000}, {'po': 'PO-2109', 'vendor': 'Nova Services', 'currency': 'INR', 'amount': 42000}, {'po': 'PO-2110', 'vendor': 'Pinecrest Paper', 'currency': 'INR', 'amount': 12500}, {'po': 'PO-2111', 'vendor': 'Summit Networks', 'currency': 'INR', 'amount': 36000}, {'po': 'PO-2112', 'vendor': 'Orchid Facilities', 'currency': 'INR', 'amount': 24000}, {'po': 'PO-2113', 'vendor': 'Bluebell Packaging', 'currency': 'INR', 'amount': 18000}, {'po': 'PO-2114', 'vendor': 'Atlas Safety', 'currency': 'INR', 'amount': 27500}, {'po': 'PO-2115', 'vendor': 'Silverline Systems', 'currency': 'INR', 'amount': 46000}, {'po': 'PO-2116', 'vendor': 'Meadow Printworks', 'currency': 'INR', 'amount': 9600}, {'po': 'PO-2117', 'vendor': 'Oakridge Electronics', 'currency': 'INR', 'amount': 38500}]})
 def connect():
- c=sqlite3.connect(DB,timeout=15); c.row_factory=sqlite3.Row; c.execute('CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY, timestamp TEXT, invoice TEXT, vendor TEXT, po TEXT, amount TEXT, decision TEXT, reason TEXT, fields TEXT)'); c.execute('CREATE TABLE IF NOT EXISTS demo_resets (id INTEGER PRIMARY KEY, timestamp TEXT NOT NULL, cutoff INTEGER NOT NULL)'); c.commit(); return c
-def reset_cutoff(c):
- return c.execute('SELECT COALESCE(MAX(cutoff),0) FROM demo_resets').fetchone()[0]
-def reset_demo():
- with connect() as c:
-  c.execute('BEGIN IMMEDIATE')
-  cutoff=c.execute('SELECT COALESCE(MAX(id),0) FROM runs').fetchone()[0]
-  c.execute('INSERT INTO demo_resets(timestamp,cutoff) VALUES (?,?)',(datetime.now(timezone.utc).isoformat(),cutoff))
-  c.commit()
+ c=sqlite3.connect(DB,timeout=15); c.row_factory=sqlite3.Row; c.execute('CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY, timestamp TEXT, invoice TEXT, vendor TEXT, po TEXT, amount TEXT, decision TEXT, reason TEXT, fields TEXT)'); c.commit(); return c
 def history():
  with connect() as c:
-  c.execute('BEGIN')
-  cutoff=reset_cutoff(c)
-  return [dict(r)|{'fields':json.loads(r['fields']), 'demo_cycle':'Current' if r['id']>cutoff else 'Archived'} for r in c.execute('SELECT * FROM runs ORDER BY id DESC')]
+  return [dict(r)|{'fields':json.loads(r['fields'])} for r in c.execute('SELECT * FROM runs ORDER BY id DESC')]
 def process(data,show=lambda x:None,mode="local"):
  show('1. PDF received'); fields={}; error=None
  try:
@@ -64,18 +54,17 @@ def process(data,show=lambda x:None,mode="local"):
  show('3. Validated required fields and formats')
  with connect() as c:
   c.execute('BEGIN IMMEDIATE')
-  cutoff=reset_cutoff(c)
   decision='Needs review'; reason=error or ''
   if not reason and (not all(fields.get(k) for k in ['invoice','vendor','po','date','currency','amount']) or not Decimal(fields['amount']).is_finite() or Decimal(fields['amount'])<=0): reason='Missing or invalid required fields; manual verification needed.'
   if not reason:
    po=POS.get(fields['po']); show('4. Checked vendor and purchase order')
-   dup=c.execute("SELECT 1 FROM runs WHERE lower(vendor)=lower(?) AND lower(invoice)=lower(?) AND decision='Approved' AND id>?",(fields['vendor'],fields['invoice'],cutoff)).fetchone()
+   dup=c.execute("SELECT 1 FROM runs WHERE lower(vendor)=lower(?) AND lower(invoice)=lower(?) AND decision='Approved'",(fields['vendor'],fields['invoice'])).fetchone()
    show('5. Checked approved invoice history for duplicates')
    if dup: decision='Rejected'; reason='Duplicate of an approved invoice.'
    elif not po: reason='Purchase order not found.'
    elif fields['vendor'].casefold()!=po['vendor'].casefold() or fields['currency'].upper()!=po['currency']: reason='Vendor or currency does not match purchase order.'
    else:
-    used=sum((Decimal(r[0]) for r in c.execute("SELECT amount FROM runs WHERE po=? AND decision='Approved' AND id>?",(fields['po'],cutoff))),Decimal(0)); remaining=Decimal(po['amount'])-used; fields['remaining_before']=str(remaining)
+    used=sum((Decimal(r[0]) for r in c.execute("SELECT amount FROM runs WHERE po=? AND decision='Approved'",(fields['po'],))),Decimal(0)); remaining=Decimal(po['amount'])-used; fields['remaining_before']=str(remaining)
     if Decimal(fields['amount'])>remaining: reason=f'Invoice exceeds remaining PO balance of INR {remaining}.'
     elif fields.get('manual_confirmation_required'): reason='AI extracted fields that could not be independently checked in PDF text. Confirm them manually before approval.'
     else: decision='Approved'; reason=f'All checks passed. Remaining PO balance after invoice: INR {remaining-Decimal(fields["amount"])}.'
