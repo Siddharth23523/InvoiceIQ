@@ -98,13 +98,21 @@ counts=dict(zip(labels[1:],run_counts(results)[1:]))
 with dash:
  st.subheader('Current run — processing outcomes')
  if sum(counts.values()):
-  chart_data=[{'Decision':k,'Runs':v,'Share':v/sum(counts.values())} for k,v in counts.items()]
-  pie=alt.Chart(alt.Data(values=chart_data)).mark_arc(stroke='white',strokeWidth=1).encode(
+  chart_total=sum(counts.values())
+  chart_data=[{'Decision':k,'Runs':v,'Share':v/chart_total,'Order':i,
+               'Label':f'{v} ({v/chart_total:.1%})'}
+              for i,(k,v) in enumerate(counts.items()) if v]
+  base=alt.Chart(alt.Data(values=chart_data)).encode(
    theta=alt.Theta('Runs:Q',stack=True),
+   order=alt.Order('Order:Q',sort='ascending')
+  )
+  pie=base.mark_arc(stroke='white',strokeWidth=1,outerRadius=130).encode(
    color=alt.Color('Decision:N',scale=alt.Scale(domain=labels[1:],range=['#16A34A','#EAB308','#DC2626','#64748B']),legend=alt.Legend(title='Decision',orient='bottom')),
    tooltip=[alt.Tooltip('Decision:N'),alt.Tooltip('Runs:Q'),alt.Tooltip('Share:Q',format='.1%')]
-  ).properties(height=300)
-  st.altair_chart(pie,use_container_width=True)
+  )
+  text=base.mark_text(radius=87,fontSize=13,fontWeight='bold',color='#111827',stroke='white',strokeWidth=0.3).encode(text='Label:N')
+  st.altair_chart((pie+text).properties(height=330),use_container_width=True)
+  st.caption(' · '.join(f'{k}: {v} ({v/chart_total:.1%})' for k,v in counts.items()))
  else:
   st.info('No invoices processed in this session yet.')
  st.subheader('Historical audit records')
@@ -117,9 +125,20 @@ with dash:
   buf=io.StringIO(); w=csv.DictWriter(buf,fieldnames=[k for k in visible[0] if k!='fields']); w.writeheader(); w.writerows([{k:v for k,v in r.items() if k!='fields'} for r in visible]); st.download_button('Export filtered audit log',buf.getvalue(),'audit.csv','text/csv')
 with orders:
  st.subheader('Purchase order utilization')
+ st.caption('Sorted by utilization: least used first, fully exhausted last.')
+ query=st.text_input('Search purchase orders',placeholder='Enter PO number or supplier name',key='po_search').strip().casefold()
+ po_rows=[]
  for po in POS.values():
-  used=sum((Decimal(r['amount']) for r in rows if r['decision']=='Approved' and r['po']==po['po']),Decimal(0)); total=Decimal(po['amount']); remaining=total-used
+  used=sum((Decimal(r['amount']) for r in rows if r['decision']=='Approved' and r['po']==po['po']),Decimal(0))
+  total=Decimal(po['amount']); remaining=total-used
+  utilization=used/total if total>0 else Decimal(1)
+  po_rows.append((utilization,po,used,total,remaining))
+ po_rows.sort(key=lambda item:(item[0],item[1]['po']))
+ visible_pos=[item for item in po_rows if not query or query in item[1]['po'].casefold() or query in item[1]['vendor'].casefold()]
+ st.caption(f'{len(visible_pos)} of {len(po_rows)} purchase orders')
+ if not visible_pos: st.info('No purchase orders match your search.')
+ for utilization,po,used,total,remaining in visible_pos:
   st.markdown(f"**{po['po']} · {po['vendor']}**")
   c1,c2,c3=st.columns(3); c1.metric('Authorized',f'₹{total:,.2f}'); c2.metric('Approved invoices',f'₹{used:,.2f}'); c3.metric('Remaining',f'₹{remaining:,.2f}')
-  st.progress(max(0.,min(1.,float(used/total))))
+  st.progress(max(0.,min(1.,float(utilization))),text=f'{utilization:.1%} utilized'+(' · Exhausted' if remaining<=0 else ''))
  st.caption('Approved invoice amounts are reserved against the PO. No payment is executed.')
