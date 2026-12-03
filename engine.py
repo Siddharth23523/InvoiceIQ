@@ -1,0 +1,68 @@
+import re,sqlite3,json,os
+from pathlib import Path
+from datetime import datetime,timezone
+from decimal import Decimal
+import fitz
+DB=Path(os.environ.get('INVOICEIQ_DB',str(Path(__file__).parent/'runs.db')))
+POS={p['po']:p for p in [dict(po='PO-1001',vendor='Aster Supplies',currency='INR',amount=50000),dict(po='PO-1002',vendor='Aster Supplies',currency='INR',amount=100000),dict(po='PO-1003',vendor='Nova Services',currency='INR',amount=50000)]}
+def connect():
+ c=sqlite3.connect(DB,timeout=15); c.row_factory=sqlite3.Row; c.execute('CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY, timestamp TEXT, invoice TEXT, vendor TEXT, po TEXT, amount TEXT, decision TEXT, reason TEXT, fields TEXT)'); c.commit(); return c
+def history():
+ with connect() as c:
+  return [dict(r)|{'fields':json.loads(r['fields'])} for r in c.execute('SELECT * FROM runs ORDER BY id DESC')]
+def process(data,show=lambda x:None,mode="local"):
+ show('1. PDF received'); fields={}; error=None
+ try:
+  if len(data)>10*1024*1024: raise ValueError('File exceeds 10 MB')
+  with fitz.open(stream=data,filetype='pdf') as doc:
+   if len(doc)>20: raise ValueError('File exceeds 20 pages')
+   text='\n'.join(p.get_text() for p in doc)
+  show('2. Extracted PDF text')
+  labels={'invoice':'Invoice (?:Number|No\\.?|ID)','vendor':'Vendor|Supplier','po':'PO (?:Number|Reference|No\\.?)','date':'Invoice Date','currency':'Currency','amount':'Grand Total|Total Amount|Amount Due'}
+  for key,label in labels.items():
+   m=re.search(r'^(?:'+label+r')\s*[:#]\s*([^\n]+)',text,re.I|re.M); fields[key]=m.group(1).strip() if m else None
+  if mode == 'ai':
+   show('2a. Sending PDF to Gemini for document extraction')
+   from ai_extract import extract
+   local_fields=fields.copy()
+   fields,model=extract(data)
+   fields['extraction_method']='Gemini: '+model
+   # Conflicting readable source fields require human review.
+   for k,v in local_fields.items():
+    if v and fields.get(k):
+     if k=='amount':
+      same=Decimal(v.replace(',','').strip())==Decimal(fields[k].replace(',','').strip())
+     else: same=v.strip().casefold()==fields[k].strip().casefold()
+     if not same: raise ValueError('AI and local extraction disagree on '+k)
+   show('2b. Gemini extraction completed')
+   if any(not local_fields.get(k) for k in labels):
+    fields['manual_confirmation_required']=True
+  else: fields['extraction_method']='Local PDF text'
+  if fields['amount']:
+   fields['amount']=str(Decimal(fields['amount'].replace(',','').strip()))
+  if fields['date']: datetime.strptime(fields['date'],'%Y-%m-%d')
+ except Exception as e:
+  error='Extraction or validation failed ('+type(e).__name__+'). Manual verification required.'
+  if isinstance(e,ValueError) and str(e).startswith('AI and local'): error=str(e)
+  show('Extraction failed; no approval will be issued')
+ show('3. Validated required fields and formats')
+ with connect() as c:
+  c.execute('BEGIN IMMEDIATE')
+  decision='Needs review'; reason=error or ''
+  if not reason and (not all(fields.get(k) for k in ['invoice','vendor','po','date','currency','amount']) or not Decimal(fields['amount']).is_finite() or Decimal(fields['amount'])<=0): reason='Missing or invalid required fields; manual verification needed.'
+  if not reason:
+   po=POS.get(fields['po']); show('4. Checked vendor and purchase order')
+   dup=c.execute("SELECT 1 FROM runs WHERE lower(vendor)=lower(?) AND lower(invoice)=lower(?) AND decision='Approved'",(fields['vendor'],fields['invoice'])).fetchone()
+   show('5. Checked approved invoice history for duplicates')
+   if dup: decision='Rejected'; reason='Duplicate of an approved invoice.'
+   elif not po: reason='Purchase order not found.'
+   elif fields['vendor'].casefold()!=po['vendor'].casefold() or fields['currency'].upper()!=po['currency']: reason='Vendor or currency does not match purchase order.'
+   else:
+    used=sum((Decimal(r[0]) for r in c.execute("SELECT amount FROM runs WHERE po=? AND decision='Approved'",(fields['po'],))),Decimal(0)); remaining=Decimal(po['amount'])-used; fields['remaining_before']=str(remaining)
+    if Decimal(fields['amount'])>remaining: reason=f'Invoice exceeds remaining PO balance of INR {remaining}.'
+    elif fields.get('manual_confirmation_required'): reason='AI extracted fields that could not be independently checked in PDF text. Confirm them manually before approval.'
+    else: decision='Approved'; reason=f'All checks passed. Remaining PO balance after invoice: INR {remaining-Decimal(fields["amount"])}.'
+  else: show('4–5. Matching skipped: extraction or validation incomplete')
+  c.execute('INSERT INTO runs(timestamp,invoice,vendor,po,amount,decision,reason,fields) VALUES (?,?,?,?,?,?,?,?)',(datetime.now(timezone.utc).isoformat(),fields.get('invoice'),fields.get('vendor'),fields.get('po'),fields.get('amount'),decision,reason,json.dumps(fields)))
+  c.commit()
+ show('6. Decision saved to audit history'); return dict(decision=decision,reason=reason,fields=fields)
