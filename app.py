@@ -1,5 +1,6 @@
 import streamlit as st
 import altair as alt
+import pandas as pd
 from engine import process, history, POS
 from pathlib import Path
 from decimal import Decimal
@@ -17,6 +18,33 @@ with st.sidebar:
  st.caption('PDF is sent to Google Gemini.')
  st.divider(); st.caption('Policy: exact vendor and currency match; no overbilling tolerance; partial invoices allowed; AI-only fields require manual confirmation.')
 metrics=st.container()
+with metrics:
+ st.caption('Current run')
+ metric_slots=[col.empty() for col in st.columns(5)]
+ st.divider()
+labels=['Total','Approved','Needs review','Rejected','Processing error']
+STATUS_COLORS={'Approved':('#15803D','#DCFCE7'), 'Needs review':('#854D0E','#FEF08A'), 'Rejected':('#B91C1C','#FEE2E2'), 'Processing error':('#475569','#E2E8F0')}
+def decision_style(value):
+ color,bg=STATUS_COLORS.get(value,('inherit','transparent'))
+ return f'color: {color}; background-color: {bg}; font-weight: bold;'
+def styled_records(records,column):
+ frame=pd.DataFrame(records)
+ if column not in frame.columns: return frame
+ return frame.style.map(decision_style,subset=[column]) if hasattr(frame.style,'map') else frame.style.applymap(decision_style,subset=[column])
+def decision_badge(value):
+ if value=='Approved': st.success(value)
+ elif value=='Rejected': st.error(value)
+ elif value=='Needs review': st.warning(value)
+ else: st.info(value)
+def run_counts(results):
+ return [len(results)]+[sum(r['Decision']==label for r in results) for label in labels[1:]]
+def show_metrics(results):
+ for slot,label,value in zip(metric_slots,labels,run_counts(results)):
+  if label not in STATUS_COLORS: slot.metric(label,value)
+  else:
+   color,bg=STATUS_COLORS[label]
+   slot.markdown(f'<div style="border:1px solid {color}40;background:{bg};color:{color};border-radius:12px;padding:16px;"><div style="font-size:14px;font-weight:600;">{label}</div><div style="font-size:32px;font-weight:600;line-height:1.6;">{value}</div></div>',unsafe_allow_html=True)
+show_metrics(st.session_state.get('batch_results',[]))
 run,dash,orders=st.tabs(['Process invoices','Run history & analytics','Purchase orders'])
 with run:
  st.subheader('Upload invoices')
@@ -35,12 +63,17 @@ with run:
    for i,(name,_) in enumerate(files,1): st.write(f'{i}. {name}')
  if st.button('Process invoices',type='primary',disabled=not files):
   bar=st.progress(0.0,text='Starting'); status=st.status('Processing invoices',expanded=True); traces={}
+  st.session_state['batch_results']=[]
+  st.session_state['traces']={}
+  show_metrics([])
+  live_results=[]
   current=[0]
   def start(i,name):
    current[0]=i; traces[i]=[]; status.write(f'Invoice {i}/{len(files)} — {name}')
   def stage(msg):
    traces[current[0]].append(msg); status.write(msg)
   def done(i,row):
+   live_results.append(row); show_metrics(live_results)
    status.write(row['Decision']+' — '+row['Reason']); bar.progress(i/len(files),text=f'{i}/{len(files)} processed')
   st.session_state['batch_results']=run_batch(files,'ai',start,stage,done)
   st.session_state['traces']=traces
@@ -48,39 +81,36 @@ with run:
  results=st.session_state.get('batch_results',[])
  if results:
   st.subheader('Latest results')
-  cols=st.columns(5)
-  for col,label in zip(cols,['Total','Approved','Needs review','Rejected','Processing error']): col.metric(label,len(results) if label=='Total' else sum(r['Decision']==label for r in results))
   filt=st.selectbox('Filter results',['All','Approved','Needs review','Rejected','Processing error'])
-  st.dataframe([r for r in results if filt=='All' or r['Decision']==filt],hide_index=True,use_container_width=True)
+  st.dataframe(styled_records([r for r in results if filt=='All' or r['Decision']==filt],'Decision'),hide_index=True,use_container_width=True)
   i=st.selectbox('Inspect invoice',list(range(len(results))),format_func=lambda i: f"{results[i]['File']} — {results[i]['Decision']}")
-  r=results[i]; st.write(r['Reason']); st.json(r)
+  r=results[i]; decision_badge(r['Decision']); st.write(r['Reason']); st.json(r)
   with st.expander('Execution trace'):
    for msg in st.session_state.get('traces',{}).get(i+1,[]): st.write(msg)
   c1,c2=st.columns(2)
   c1.download_button('Download report (CSV)',csv_report(results),'invoice_batch_report.csv','text/csv')
   c2.download_button('Download report (Excel)',excel_report(results),'invoice_batch_report.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-rows=history(); counts={s:sum(r['decision']==s for r in rows) for s in ['Approved','Needs review','Rejected']}
-with metrics:
- cols=st.columns(4)
- for col,label,val in zip(cols,['Total runs',*counts],[len(rows),*counts.values()]): col.metric(label,val)
- st.divider()
+rows=history()
+counts=dict(zip(labels[1:],run_counts(results)[1:]))
 with dash:
- st.subheader('Processing outcomes')
+ st.subheader('Current run — processing outcomes')
  if sum(counts.values()):
   chart_data=[{'Decision':k,'Runs':v,'Share':v/sum(counts.values())} for k,v in counts.items()]
   pie=alt.Chart(alt.Data(values=chart_data)).mark_arc(stroke='white',strokeWidth=1).encode(
    theta=alt.Theta('Runs:Q',stack=True),
-   color=alt.Color('Decision:N',scale=alt.Scale(domain=['Approved','Needs review','Rejected'],range=['#16A34A','#F59E0B','#DC2626']),legend=alt.Legend(title='Decision',orient='bottom')),
+   color=alt.Color('Decision:N',scale=alt.Scale(domain=labels[1:],range=['#16A34A','#EAB308','#DC2626','#64748B']),legend=alt.Legend(title='Decision',orient='bottom')),
    tooltip=[alt.Tooltip('Decision:N'),alt.Tooltip('Runs:Q'),alt.Tooltip('Share:Q',format='.1%')]
   ).properties(height=300)
   st.altair_chart(pie,use_container_width=True)
  else:
-  st.info('No invoice runs yet. Process an invoice to see the outcome breakdown.')
+  st.info('No invoices processed in this session yet.')
+ st.subheader('Historical audit records')
+ st.caption('Past runs are retained for audit, duplicate detection and purchase order balances; they are not included in the current run statistics.')
  status=st.selectbox('Filter by decision',['All',*counts]); visible=[r for r in rows if status=='All' or r['decision']==status]
- st.dataframe([{k:v for k,v in r.items() if k!='fields'} for r in visible],hide_index=True,use_container_width=True)
+ st.dataframe(styled_records([{k:v for k,v in r.items() if k!='fields'} for r in visible],'decision'),hide_index=True,use_container_width=True)
  if visible:
   record=st.selectbox('Inspect audit record',visible,format_func=lambda r:f"Run #{r['id']} — {r['invoice'] or 'Unknown'} — {r['decision']}")
-  st.write(record['reason']); st.json(record['fields'])
+  decision_badge(record['decision']); st.write(record['reason']); st.json(record['fields'])
   buf=io.StringIO(); w=csv.DictWriter(buf,fieldnames=[k for k in visible[0] if k!='fields']); w.writeheader(); w.writerows([{k:v for k,v in r.items() if k!='fields'} for r in visible]); st.download_button('Export filtered audit log',buf.getvalue(),'audit.csv','text/csv')
 with orders:
  st.subheader('Purchase order utilization')
