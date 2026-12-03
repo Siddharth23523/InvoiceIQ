@@ -2,3 +2,5 @@ streamlit>=1.40,<2
 PyMuPDF>=1.24,<2
 
 google-genai
+
+openpyxl>=3.1,<4
